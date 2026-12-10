@@ -26,7 +26,7 @@ class Checks(unittest.TestCase):
     def test_pty_refresh_and_timeout(self):
         with tempfile.TemporaryDirectory() as directory:
             executable = Path(directory) / 'fake-claude'
-            executable.write_text('#!/usr/bin/python3\nimport sys,time\nprint("\\n$",flush=True)\nassert input().strip()=="/usage"\nprint("Refreshing…",flush=True)\ntime.sleep(.2)\nprint("\\x1b[2J\\x1b[H"+' + repr(DISPLAY) + ',flush=True)\ntime.sleep(20)\n')
+            executable.write_text('#!/usr/bin/python3\nimport sys,time\nprint("\\n$",flush=True)\nassert input().strip()=="/usage"\nprint("Refreshing…",flush=True)\ntime.sleep(.2)\nprint("\\x1b[2J\\x1b[H"+' + repr(DISPLAY.replace('Esc to cancel', '')) + ',flush=True)\ntime.sleep(20)\n')
             executable.chmod(0o700)
             result = c.fetch(Path(directory), str(executable), timeout=4)
             self.assertEqual(result['sevenDay']['utilization'], 15)

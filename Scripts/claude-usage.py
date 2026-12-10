@@ -168,7 +168,7 @@ def fetch(workdir, executable, timeout=50):
                     os.write(fd, b'/usage\r'); sent = True
                 if sent and 'Refreshing' in text: refreshing = True
             text = screen.text()
-            if sent and refreshing and 'Refreshing' not in text and 'Esc to cancel' in text and time.monotonic() - last_output > 1:
+            if sent and refreshing and 'Refreshing' not in text and time.monotonic() - last_output > 1:
                 return parse_screen(text, time.time())
         raise TimeoutError(f'Usage refresh did not complete (sent={sent}, refreshing={refreshing}, trusted={trusted})')
     finally:

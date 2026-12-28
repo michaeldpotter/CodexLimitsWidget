@@ -95,7 +95,8 @@ class Screen:
 
 
 def reset_date(text, now):
-    m = re.fullmatch(r'Resets (.+) \(([^)]+)\)', text.strip())
+    # Recent Claude Code versions append elapsed progress after the timezone.
+    m = re.fullmatch(r'Resets (.+) \(([^)]+)\)', text.partition(' · ')[0].strip())
     if not m: raise ValueError('Unsupported reset date')
     value, zone = m.groups()
     local = dt.datetime.fromtimestamp(now, ZoneInfo(zone))
@@ -120,11 +121,17 @@ def parse_screen(text, now):
     if 'Refreshing' in text: raise ValueError('Still refreshing')
     result = {'updatedAt': now - EPOCH}
     for title, key in [('Current session', 'fiveHour'), ('Current week (all models)', 'sevenDay')]:
-        m = re.search(re.escape(title) + r'\s*\n[^\n]*?([\d.]+)% used\s*\n(Resets [^\n]+)', text)
+        m = re.search(re.escape(title) + r'\s*\n[^\n]*?([\d.]+)% used\s*\n(Resets [^\n]+|Current week \(all models\))', text)
         if not m: raise ValueError('Missing usage window')
         percent = float(m[1])
         if not 0 <= percent <= 100: raise ValueError('Invalid percentage')
-        result[key] = {'utilization': percent, 'resetsAt': reset_date(m[2], now)}
+        if m[2] == 'Current week (all models)':
+            # An idle session can have no reset time after the cached view refreshes.
+            if key != 'fiveHour' or percent != 0: raise ValueError('Missing reset date')
+            reset = None
+        else:
+            reset = reset_date(m[2], now)
+        result[key] = {'utilization': percent, 'resetsAt': reset}
     return result
 
 
@@ -184,6 +191,23 @@ def fetch(workdir, executable, timeout=50):
         os.close(fd)
 
 
+def subscription_plan(executable):
+    """Read only the plan allowlist from Claude's supported account-status command."""
+    try:
+        status = subprocess.run([executable, 'auth', 'status', '--json'],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=5, check=True)
+        account = json.loads(status.stdout)
+        if not isinstance(account, dict) or account.get('loggedIn') is not True:
+            return None
+        plan = account.get('subscriptionType')
+        if isinstance(plan, str) and plan in ('pro', 'max', 'team', 'enterprise'):
+            return plan
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def main():
     destination = Path(sys.argv[1])
     background = sys.argv[2] == 'poll'
@@ -199,8 +223,10 @@ def main():
             executable = next((p for p in [str(Path.home()/'.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'] if os.access(p, os.X_OK)), None)
             if not executable: raise FileNotFoundError('Claude Code missing')
             result = fetch(workdir, executable)
+            plan = subscription_plan(executable)
+            if plan is not None: result['plan'] = plan
         except Exception:
-            result = {k: previous[k] for k in ('fiveHour', 'sevenDay', 'updatedAt') if k in previous}
+            result = {k: previous[k] for k in ('fiveHour', 'sevenDay', 'updatedAt', 'plan') if k in previous}
             result.update(error='Claude usage could not refresh. Open Claude Code, check sign-in, then try Refresh.', nextAttempt=time.time() + 900)
         destination.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=destination.parent, prefix='.claude-usage-')

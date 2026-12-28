@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$ROOT/build"
 SIGNING_IDENTITY="${AI_USAGE_SIGNING_IDENTITY:--}"
 BACKGROUND_ENABLED=false
-if [[ "$SIGNING_IDENTITY" == "Developer ID Application:"* || "${AI_USAGE_EXPERIMENTAL_BACKGROUND:-0}" == "1" ]]; then
+if [[ "$SIGNING_IDENTITY" == "Developer ID Application:"* ]]; then
   BACKGROUND_ENABLED=true
 fi
 APP="$BUILD_DIR/AI Usage.app"

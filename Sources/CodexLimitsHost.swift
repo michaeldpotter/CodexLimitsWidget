@@ -33,6 +33,10 @@ struct CodexLimitsHostApp: App {
                 Button("About AI Usage") {
                     AboutPanel.show()
                 }
+                if refresh.connection != .disconnected {
+                    Button("Disconnect Codex…") { refresh.disconnect() }
+                        .disabled(refresh.isRefreshing)
+                }
             }
         }
     }
@@ -102,25 +106,33 @@ struct HostView: View {
                 }
             }
             HStack {
-                Button("Connect Codex") { refresh.perform("connect") }
-                    .buttonStyle(.borderedProminent)
+                if refresh.connection == .disconnected || refresh.connection == .needsSignIn {
+                    Button("Connect Codex") { refresh.perform("connect") }
+                        .buttonStyle(.borderedProminent)
+                }
                 Button("Refresh") { refresh.perform("refresh") }
-                Button("Disconnect") { refresh.disconnect() }
             }
             .disabled(refresh.isRefreshing)
-            Toggle("Update in the background", isOn: Binding(
-                get: { refresh.backgroundEnabled },
-                set: { refresh.setBackground($0) }
-            ))
-            .disabled(refresh.isRefreshing || !refresh.backgroundAvailable)
-            Text(refresh.backgroundStatus)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if refresh.backgroundNeedsApproval {
-                Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
+            if refresh.backgroundAvailable {
+                Toggle("Update in the background", isOn: Binding(
+                    get: { refresh.backgroundEnabled },
+                    set: { refresh.setBackground($0) }
+                ))
+                .disabled(refresh.isRefreshing)
+                Text(refresh.backgroundStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if refresh.backgroundNeedsApproval {
+                    Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
+                }
+            } else if refresh.hasLocalAgent {
+                Text("A local LaunchAgent schedules updates about every 5 minutes, even when AI Usage is closed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Claude usage refreshes through Claude Code’s /usage command. Sign in to Claude Code first. No model prompt is sent. Both services refresh when background updates are enabled.")
+            Text("Claude usage requires signing in to Claude Code. Refresh uses /usage and sends no model prompt.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -137,7 +149,11 @@ final class UsageRefreshController: ObservableObject {
     @Published var backgroundEnabled = false
     @Published var backgroundNeedsApproval = false
     @Published var backgroundStatus = ""
-    let backgroundAvailable = Bundle.main.object(forInfoDictionaryKey: "AIUsageBackgroundEnabledBuild") as? Bool == true
+    @Published var connection: ConnectionState = .disconnected
+    @Published var hasLocalAgent = false
+    var backgroundAvailable: Bool {
+        !hasLocalAgent && Bundle.main.object(forInfoDictionaryKey: "AIUsageBackgroundEnabledBuild") as? Bool == true
+    }
     private let service = SMAppService.agent(plistName: "com.pugalol.aiusage.refresh.plist")
     private var timer: Timer?
 
@@ -146,7 +162,12 @@ final class UsageRefreshController: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.isRefreshing else { return }
-                self.updateBackgroundStatus()
+                if let paths = try? UsagePaths(appURL: Bundle.main.bundleURL),
+                   UsageSnapshot.read(from: paths.snapshot).state != self.connection {
+                    self.updateStatus()
+                } else {
+                    self.updateBackgroundStatus()
+                }
             }
         }
     }
@@ -154,6 +175,7 @@ final class UsageRefreshController: ObservableObject {
     private func updateStatus() {
         if let paths = try? UsagePaths(appURL: Bundle.main.bundleURL) {
             let snapshot = UsageSnapshot.read(from: paths.snapshot)
+            connection = snapshot.state
             status = snapshot.state == .disconnected ? "Connect Codex to get started."
                 : snapshot.displayLimits().error ?? "Codex usage updated."
         }
@@ -161,11 +183,13 @@ final class UsageRefreshController: ObservableObject {
     }
 
     private func updateBackgroundStatus() {
+        let agent = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/com.pugalol.aiusage.refresh.local.plist")
+        hasLocalAgent = FileManager.default.fileExists(atPath: agent.path)
+        guard backgroundAvailable else { return }
         backgroundEnabled = service.status == .enabled || service.status == .requiresApproval
         backgroundNeedsApproval = service.status == .requiresApproval
-        if !backgroundAvailable {
-            backgroundStatus = "Automatic updates require a Developer ID-signed build. You can connect and refresh manually."
-        } else if backgroundNeedsApproval {
+        if backgroundNeedsApproval {
             backgroundStatus = "Allow AI Usage in Login Items Settings to enable background updates."
         } else if backgroundEnabled {
             backgroundStatus = "The helper checks about every 5 minutes, even with this app closed. macOS controls widget refresh timing."
@@ -190,6 +214,12 @@ final class UsageRefreshController: ObservableObject {
 
     func disconnect() {
         guard !isRefreshing else { return }
+        let alert = NSAlert()
+        alert.messageText = "Disconnect Codex?"
+        alert.informativeText = "This removes Codex usage from the widget without signing you out of the Codex CLI."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Disconnect")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
         isRefreshing = true
         Task {
             do {
@@ -224,8 +254,8 @@ final class UsageRefreshController: ObservableObject {
                 } catch { return (Int32(1), "Could not start the AI Usage helper.") }
             }.value
             isRefreshing = false
-            if result.0 == 0 { updateStatus() }
-            else {
+            updateStatus()
+            if result.0 != 0 {
                 let message = result.1.trimmingCharacters(in: .whitespacesAndNewlines)
                 status = message.isEmpty ? "The Codex helper stopped unexpectedly. Try again." : message
             }

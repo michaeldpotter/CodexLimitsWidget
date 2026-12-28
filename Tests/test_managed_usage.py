@@ -11,6 +11,8 @@ import json, os, sys
 from pathlib import Path
 home = Path(os.environ['CODEX_HOME'])
 scenario = (home / 'scenario').read_text()
+if scenario == 'nvm':
+    assert Path(os.environ['PATH'].split(':')[0]) == home.parent / '.nvm/versions/node/v22.10.0/bin'
 assert 'OPENAI_API_KEY' not in os.environ
 assert 'ANTHROPIC_API_KEY' not in os.environ
 assert 'cli_auth_credentials_store="keyring"' in sys.argv
@@ -68,6 +70,24 @@ struct Checks {
             let parsed = CodexLimitsParser.parseLimits(from: ["rateLimits": ["primary": ["usedPercent": value]]])
             check(parsed.windows.isEmpty, "invalid percentages rejected")
         }
+        let versions = root.appendingPathComponent(".nvm/versions/node")
+        func discovered() -> URL? { CodexSession.locateCLI(userHome: root, systemPaths: []) }
+        check(discovered() == nil, "missing CLI")
+        for version in ["v22.9.0", "v22.10.0", "v23.0.0", "v99.0.0-beta"] {
+            let bin = versions.appendingPathComponent("\(version)/bin")
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: bin.appendingPathComponent("codex"), withDestinationURL: executable)
+            if version != "v23.0.0" {
+                try FileManager.default.createSymbolicLink(at: bin.appendingPathComponent("node"), withDestinationURL: executable)
+            }
+        }
+        let expected = versions.appendingPathComponent("v22.10.0/bin/codex")
+        check(discovered() == expected, "newest stable NVM CLI with matching Node")
+        check(CodexSession.locateCLI(userHome: root, systemPaths: [executable.path]) == executable, "system CLI wins")
+        let nvm = try paths("nvm")
+        try UsageWorker.run(action: "refresh", paths: nvm, executable: discovered())
+        check(UsageSnapshot.read(from: nvm.snapshot).state == .ready, "NVM refresh with sibling Node on PATH")
+
         let ready = try paths("ready")
         try FileManager.default.createDirectory(at: ready.legacyAuth.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("synthetic-old-token".utf8).write(to: ready.legacyAuth)

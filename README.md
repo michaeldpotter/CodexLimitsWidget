@@ -103,7 +103,7 @@ AI Usage does not read your existing `~/.codex/auth.json` or copy tokens.
 
 The app uses its own persistent Codex home at
 `~/Library/Application Support/AI Usage/Codex`, so this sign-in is separate from
-your normal CLI login. **Disconnect** stops the registered background service,
+your normal CLI login. **AI Usage → Disconnect Codex…** stops the app-managed background service,
 logs out that dedicated profile, and clears its displayed usage. It does not log
 out your usual Codex CLI account.
 
@@ -129,10 +129,12 @@ testing. Build with a stable Developer ID identity to enable the opt-in toggle:
 AI_USAGE_SIGNING_IDENTITY='Developer ID Application: Your Name (TEAMID)' ./build-widget.sh
 ```
 
-For local testing with ad hoc signing, run
-`AI_USAGE_EXPERIMENTAL_BACKGROUND=1 ./install-widget.sh`, then enable the toggle.
-This explicitly bypasses the development-build restriction; helper registration
-and Keychain access may need recovery after rebuilding or replacing the app.
+Ad-hoc builds do not offer the background toggle. If a separate per-user
+LaunchAgent is configured at `~/Library/LaunchAgents/com.pugalol.aiusage.refresh.local.plist`,
+the app shows a scheduling note instead of offering a second scheduler. The app
+does not install or remove that agent. Disconnecting Codex leaves its Claude
+polls running. While Codex is connected, use **Refresh** for a manual update;
+**Connect Codex** appears when sign-in is needed.
 
 With a signed build installed, turn on **Update in the background**. macOS may
 require approval in Login Items Settings; the app provides a button to open it.

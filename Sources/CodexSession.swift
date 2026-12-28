@@ -13,17 +13,43 @@ final class CodexSession {
     private var ended = false
     private var nextID = 0
 
+    static func locateCLI(userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+                          systemPaths: [String] = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"]) -> URL? {
+        let files = FileManager.default
+        func runnable(_ path: String) -> Bool {
+            var directory: ObjCBool = false
+            return files.fileExists(atPath: path, isDirectory: &directory) && !directory.boolValue
+                && files.isExecutableFile(atPath: path)
+        }
+        if let path = systemPaths.first(where: runnable) { return URL(fileURLWithPath: path) }
+
+        // launchd does not load NVM. Only consider complete, stable installations.
+        let versions = userHome.appendingPathComponent(".nvm/versions/node")
+        let names = (try? files.contentsOfDirectory(atPath: versions.path)) ?? []
+        let releases = names.filter { $0.range(of: #"^v[0-9]+\.[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil }
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        for release in releases {
+            let bin = versions.appendingPathComponent("\(release)/bin")
+            let cli = bin.appendingPathComponent("codex")
+            if runnable(cli.path) && runnable(bin.appendingPathComponent("node").path) { return cli }
+        }
+        return nil
+    }
+
     init(home: URL, executable: URL? = nil) throws {
         Darwin.signal(SIGPIPE, SIG_IGN)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
                                                attributes: [.posixPermissions: 0o700])
-        let candidates = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"]
-        guard let path = executable?.path ?? candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
-        else { throw UsageFailure.missingCodex }
-        process.executableURL = URL(fileURLWithPath: path)
+        guard let cli = executable ?? Self.locateCLI() else { throw UsageFailure.missingCodex }
+        process.executableURL = cli
         process.arguments = ["-c", "cli_auth_credentials_store=\"keyring\"", "app-server", "--listen", "stdio://"]
         // Do not inherit API keys, auth overrides, or the user's Codex configuration.
-        var environment = ["PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "CODEX_HOME": home.path,
+        // npm launchers use /usr/bin/env node. Keep the symlink's bin directory.
+        let bin = cli.deletingLastPathComponent().path
+        guard !bin.contains(":") else { throw UsageFailure.configuration }
+        let paths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        let searchPath = paths.contains(bin) ? paths : [bin] + paths
+        var environment = ["PATH": searchPath.joined(separator: ":"), "CODEX_HOME": home.path,
                            "HOME": FileManager.default.homeDirectoryForCurrentUser.path]
         for key in ["USER", "LOGNAME", "TMPDIR"] { environment[key] = ProcessInfo.processInfo.environment[key] }
         process.environment = environment

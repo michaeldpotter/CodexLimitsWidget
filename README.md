@@ -34,6 +34,11 @@ endorsed by, or sponsored by OpenAI or Anthropic.**
 - Installed `swiftc` / `Xcode Command Line Tools`.
 - Installed and authenticated [`Codex CLI`](https://developers.openai.com/codex/cli).
 
+The helper checks `/opt/homebrew/bin/codex` and `/usr/local/bin/codex` first.
+Otherwise it uses the newest stable version under `~/.nvm/versions/node` with
+both Codex and Node installed. It uses that version’s Node without loading
+shell startup files or NVM aliases.
+
 ## Build
 
 ```sh

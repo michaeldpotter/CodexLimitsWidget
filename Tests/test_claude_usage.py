@@ -29,8 +29,17 @@ struct Checks {
             let result = try parse("{\"five_hour\":{\"utilization\":\(used),\"resets_at\":null}}")
             precondition(result.fiveHour!.remainingPercent(at: now) == expected)
             precondition(result.sevenDay == nil)
+            precondition(result.isSessionIdle == (used == 0))
         }
         let weeklyOnly = try parse(#"{"five_hour":null,"seven_day":{"utilization":1}}"#)
+        precondition(!weeklyOnly.isSessionIdle)
+        let started = try parse(#"{"five_hour":{"utilization":0,"resets_at":"2026-09-21T04:00:00Z"}}"#)
+        precondition(!started.isSessionIdle)
+        let partial = try JSONDecoder().decode(ClaudeUsageSnapshot.self, from:
+            Data(#"{"fiveHour":{"utilization":0,"resetsAt":null,"resetUnavailable":true},"updatedAt":0,"error":"Format changed"}"#.utf8))
+        precondition(!partial.isSessionIdle)
+        precondition(partial.isStale(at: Date(timeIntervalSinceReferenceDate: 1)))
+        precondition(partial.fiveHour?.remainingPercent(at: now) == 100)
         precondition(weeklyOnly.fiveHour == nil && weeklyOnly.sevenDay != nil)
         for bad in [
             "{}", "[]", "not json", #"{"five_hour":null,"seven_day":null}"#,

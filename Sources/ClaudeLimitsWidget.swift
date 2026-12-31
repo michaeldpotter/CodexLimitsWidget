@@ -57,7 +57,7 @@ struct ClaudeLimitsWidgetView: View {
                 }
                 Spacer(minLength: 0)
             }
-            if let error = entry.usage.error {
+            if let error = entry.usage.error, entry.usage.updatedAt == nil {
                 Text(error).font(.caption2).foregroundStyle(.secondary).lineLimit(4)
             } else if let window = weeklyWindow {
                 MediumUsageRow(title: "Weekly", remaining: window.remainingPercent,
@@ -72,14 +72,15 @@ struct ClaudeLimitsWidgetView: View {
             if let date = entry.usage.updatedAt {
                 let stale = entry.usage.isStale(at: entry.date)
                 HStack(spacing: 2) {
-                    Text(stale ? "Stale ·" : "Updated")
+                    Text(entry.usage.error.map { "\($0) · Stale" } ?? (stale ? "Stale ·" : "Updated"))
                     Text(date, style: .time)
                 }
                 .font(.system(size: 8))
                 .foregroundStyle(stale ? .orange : .secondary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .accessibilityLabel(stale ? "Claude usage is stale. Open AI Usage to refresh." : "Updated \(date.formatted())")
+                .accessibilityLabel(entry.usage.error.map { "\($0). Last Claude update \(date.formatted())" }
+                    ?? (stale ? "Claude usage is stale. Open AI Usage to refresh." : "Updated \(date.formatted())"))
             }
         }
         .padding(.vertical, 6)

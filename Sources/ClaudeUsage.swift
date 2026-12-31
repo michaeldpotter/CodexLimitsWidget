@@ -6,6 +6,7 @@ struct ClaudeUsageSnapshot: Codable {
     struct Window: Codable {
         let utilization: Double
         let resetsAt: Date?
+        var resetUnavailable: Bool? = nil
 
         func remainingPercent(at now: Date) -> Int? {
             guard resetsAt.map({ $0 > now }) ?? true else { return nil }
@@ -19,6 +20,10 @@ struct ClaudeUsageSnapshot: Codable {
     let error: String?
     var plan: String? = nil
 
+    var isSessionIdle: Bool {
+        fiveHour?.utilization == 0 && fiveHour?.resetsAt == nil && fiveHour?.resetUnavailable != true
+    }
+
     var planLabel: String? {
         guard let plan, ["pro", "max", "team", "enterprise"].contains(plan.lowercased()) else { return nil }
         return plan.uppercased()
@@ -30,7 +35,7 @@ struct ClaudeUsageSnapshot: Codable {
     )
 
     func isStale(at now: Date) -> Bool {
-        guard let updatedAt else { return true }
+        guard error == nil, let updatedAt else { return true }
         return now.timeIntervalSince(updatedAt) > 15 * 60
     }
 

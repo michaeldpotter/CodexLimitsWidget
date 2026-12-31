@@ -37,10 +37,11 @@ struct MediumLimitsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         heading("Claude", detail: entry.claude.planLabel,
                                 color: Color(red: 0.85, green: 0.47, blue: 0.34))
-                        if let error = entry.claude.error {
+                        if let error = entry.claude.error, entry.claude.updatedAt == nil {
                             message(error)
                         } else {
-                            claudeRow("5-hour", window: entry.claude.fiveHour)
+                            claudeRow("5-hour", window: entry.claude.fiveHour,
+                                      isSessionIdle: entry.claude.isSessionIdle)
                             claudeRow("Weekly", window: entry.claude.sevenDay)
                         }
                         Spacer(minLength: 0)
@@ -77,9 +78,10 @@ struct MediumLimitsView: View {
         }
     }
 
-    private func claudeRow(_ title: String, window: ClaudeUsageSnapshot.Window?) -> some View {
+    private func claudeRow(_ title: String, window: ClaudeUsageSnapshot.Window?, isSessionIdle: Bool = false) -> some View {
         MediumUsageRow(title: title, remaining: window?.remainingPercent(at: entry.date),
-                       reset: window?.resetsAt, now: entry.date, style: resetDisplayStyle)
+                       reset: window?.resetsAt, now: entry.date, style: resetDisplayStyle,
+                       isSessionIdle: isSessionIdle)
     }
 
     private func message(_ text: String) -> some View {
@@ -110,12 +112,12 @@ struct MediumLimitsView: View {
             ?? entry.limits.updatedAt
         let stale = entry.claude.updatedAt != nil && entry.claude.isStale(at: entry.date)
         return HStack(spacing: 2) {
-            Text(stale ? "Claude stale · Updated" : "Updated")
+            Text(stale ? (entry.claude.error.map { "\($0) · Stale" } ?? "Claude stale · Updated") : "Updated")
             Text(date, style: .time)
         }
         .font(.system(size: 8)).foregroundStyle(stale ? .orange : .secondary)
         .lineLimit(1)
-        .accessibilityLabel(stale ? "Claude usage is stale. Open AI Usage to refresh." : "Updated \(date.formatted())")
+        .accessibilityLabel(stale ? "\(entry.claude.error ?? "Claude usage is stale"). Last update \(date.formatted())" : "Updated \(date.formatted())")
     }
 
 }
@@ -126,6 +128,7 @@ struct MediumUsageRow: View {
     let reset: Date?
     let now: Date
     let style: ResetDisplayStyle
+    var isSessionIdle = false
 
     private var expired: Bool { reset.map { $0 <= now } ?? false }
     private var value: Int? { expired ? nil : remaining }
@@ -160,6 +163,7 @@ struct MediumUsageRow: View {
     }
 
     private var resetText: String {
+        if isSessionIdle { return "No active session" }
         if expired { return "Awaiting refresh" }
         guard let reset else { return remaining == nil ? "Not available" : "Reset not reported" }
         if style == .absolute {

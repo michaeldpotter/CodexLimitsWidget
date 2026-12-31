@@ -157,9 +157,16 @@ credentials and sends no model prompt. Sign in to Claude Code once before using
 
 This is an experimental terminal integration, not a stable usage API. It waits
 for the cached display's refresh to complete before saving percentages and reset
-times to `claude-cli-usage.json` in the widget container. Unsupported output,
-sign-in problems, and timeouts preserve the previous timestamp and show an error;
-background failures back off for 15 minutes. CLI layout changes may require a
+times to `claude-cli-usage.json` in the widget container. The collector reads
+the session and all-models week separately, ignoring heading decorations.
+An unreadable or implausible reset leaves the percentage visible without a
+countdown or pace estimate. Only a bare 0% session followed by the weekly
+heading indicates an idle session.
+
+Missing or ambiguous percentages, sign-in problems, and timeouts preserve
+the previous reading and timestamp. Widgets mark cached data stale immediately
+and show the failure reason. Expired values are not shown. Background failures
+back off for 15 minutes. CLI layout changes may require a
 parser update. Reset times have the precision shown by Claude Code. The collector
 uses a dedicated empty directory, disables customizations/tools and auto-updates,
 and bounds each session to 50 seconds plus termination cleanup. Claude and Codex

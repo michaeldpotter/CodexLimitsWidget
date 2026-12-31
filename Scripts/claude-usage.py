@@ -95,43 +95,111 @@ class Screen:
 
 
 def reset_date(text, now):
-    # Recent Claude Code versions append elapsed progress after the timezone.
-    m = re.fullmatch(r'Resets (.+) \(([^)]+)\)', text.partition(' · ')[0].strip())
-    if not m: raise ValueError('Unsupported reset date')
-    value, zone = m.groups()
-    local = dt.datetime.fromtimestamp(now, ZoneInfo(zone))
-    day = local.date()
-    if value.startswith('tomorrow '):
-        day += dt.timedelta(days=1); value = value[9:]
-    elif ' at ' in value:
-        date, value = value.split(' at ', 1)
-        day = dt.datetime.strptime(f'{date} {local.year}', '%b %d %Y').date()
-        if day < local.date(): day = day.replace(year=day.year + 1)
-    clock = None
-    for fmt in ('%I:%M%p', '%I%p'):
-        try: clock = dt.datetime.strptime(value.upper(), fmt).time(); break
+    match = re.match(r'Resets?\s+(.+?)\s*\(([^)]+)\)', text, re.I)
+    if not match: raise ValueError('Unsupported reset date')
+    value, zone = match.groups()
+    local = dt.datetime.fromtimestamp(now, ZoneInfo(zone.strip()))
+    match = re.fullmatch(r'(?:(.+?)\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)', value.strip(), re.I)
+    if not match: raise ValueError('Unsupported reset time')
+    date, clock = match.groups()
+    clock = clock.replace(' ', '').upper()
+    for fmt in ('%I:%M%p', '%I%p', '%H:%M'):
+        try: clock = dt.datetime.strptime(clock, fmt).time(); break
         except ValueError: pass
-    if clock is None: raise ValueError('Unsupported reset time')
+    else: raise ValueError('Unsupported reset time')
+
+    day = local.date()
+    if date:
+        date = re.sub(r'(^|\s)at$', '', date, flags=re.I).strip().lower()
+    if date == 'tomorrow':
+        day += dt.timedelta(days=1)
+    elif date and date != 'today':
+        date = date.replace(',', '')
+        has_year = bool(re.search(r' \d{4}$', date))
+        dated = date if has_year else f'{date} {local.year}'
+        for fmt in ('%b %d %Y', '%B %d %Y'):
+            try: day = dt.datetime.strptime(dated, fmt).date(); break
+            except ValueError: pass
+        else: raise ValueError('Unsupported reset day')
+        if not has_year and day < local.date(): day = day.replace(year=day.year + 1)
+
     result = dt.datetime.combine(day, clock, tzinfo=local.tzinfo)
-    if result.timestamp() <= now: result += dt.timedelta(days=1)
+    if not date and result.timestamp() <= now: result += dt.timedelta(days=1)
+    if result.timestamp() <= now: raise ValueError('Expired reset')
     return result.timestamp() - EPOCH
 
 
-def parse_screen(text, now):
-    if 'Refreshing' in text: raise ValueError('Still refreshing')
-    result = {'updatedAt': now - EPOCH}
-    for title, key in [('Current session', 'fiveHour'), ('Current week (all models)', 'sevenDay')]:
-        m = re.search(re.escape(title) + r'\s*\n[^\n]*?([\d.]+)% used\s*\n(Resets [^\n]+|Current week \(all models\))', text)
-        if not m: raise ValueError('Missing usage window')
-        percent = float(m[1])
-        if not 0 <= percent <= 100: raise ValueError('Invalid percentage')
-        if m[2] == 'Current week (all models)':
-            # An idle session can have no reset time after the cached view refreshes.
-            if key != 'fiveHour' or percent != 0: raise ValueError('Missing reset date')
-            reset = None
+class UsageFormatError(ValueError):
+    pass
+
+
+def usage_sections(text):
+    """Only associate data with its own heading, never another model or credits."""
+    sections = {}
+    current = None
+    session_ends_at_week = False
+    for line in text.splitlines():
+        line = ' '.join(line.split())
+        if not line: continue
+        heading = re.sub(r'^[^\w]+', '', line)
+        if re.match(r'Current session\b', heading, re.I):
+            key = 'fiveHour'
+        elif re.match(r'Current week\s*\(\s*all models\s*\)', heading, re.I):
+            key = 'sevenDay'
+            session_ends_at_week = current is not None and current is sections.get('fiveHour')
+        elif re.match(r'Resets?\b', heading, re.I):
+            if current is not None: current.append(heading)
+            continue
+        elif heading and heading[0].isalpha():
+            # An unfamiliar text heading may start a different allowance.
+            current = None
+            continue
         else:
-            reset = reset_date(m[2], now)
-        result[key] = {'utilization': percent, 'resetsAt': reset}
+            if current is not None: current.append(line)
+            continue
+        if key in sections: raise UsageFormatError('Duplicate usage window')
+        current = sections[key] = []
+    return sections, session_ends_at_week
+
+
+# A progress bar may repeat the percentage before the explicitly labeled value.
+USAGE_LINE = re.compile(
+    r'[^\w.,+−%-]*(?:(\d+(?:\.\d+)?) *% +)?'
+    r'(\d+(?:\.\d+)?) *% *used\b[^%]*', re.I)
+
+
+def parse_screen(text, now):
+    if 'refreshing' in text.lower(): raise ValueError('Still refreshing')
+    sections, session_ends_at_week = usage_sections(text)
+    result = {'updatedAt': now - EPOCH}
+    for key, hours in [('fiveHour', 5), ('sevenDay', 168)]:
+        lines = sections.get(key, [])
+        values = []
+        resets = []
+        for line in lines:
+            if re.match(r'Resets?\b', line, re.I):
+                resets.append(line)
+            elif re.search(r'% *used\b', line, re.I):
+                match = USAGE_LINE.fullmatch(line)
+                if not match or (match[1] and float(match[1]) != float(match[2])):
+                    raise UsageFormatError('Invalid percentage')
+                values.append(float(match[2]))
+        if len(values) != 1 or not 0 <= values[0] <= 100:
+            raise UsageFormatError('Missing or ambiguous usage percentage')
+        percent = values[0]
+        reset = None
+        if len(resets) == 1:
+            try:
+                candidate = reset_date(resets[0], now)
+                if candidate - result['updatedAt'] <= hours * 3600 + 60:
+                    reset = candidate
+            except (ValueError, KeyError, OverflowError):
+                pass  # An unknown date or timezone does not invalidate utilization.
+        window = {'utilization': percent, 'resetsAt': reset}
+        # Only the bare zero-percent display is evidence of an idle session.
+        if key == 'fiveHour' and percent == 0 and reset is None and not (session_ends_at_week and len(lines) == 1):
+            window['resetUnavailable'] = True
+        result[key] = window
     return result
 
 
@@ -165,7 +233,7 @@ def fetch(workdir, executable, timeout=50):
                 if total > 1048576: raise ValueError('Too much output')
                 chunk = decoder.decode(data)
                 recent = (recent + chunk)[-65536:]
-                if sent and 'Refreshing' in recent: refreshing = True
+                if sent and 'refreshing' in recent.lower(): refreshing = True
                 screen.feed(chunk)
                 last_output = time.monotonic()
                 text = screen.text()
@@ -173,9 +241,9 @@ def fetch(workdir, executable, timeout=50):
                     os.write(fd, b'y\r'); trusted = True
                 if not sent and re.search(r'\n\$\s*$', text):
                     os.write(fd, b'/usage\r'); sent = True
-                if sent and 'Refreshing' in text: refreshing = True
+                if sent and 'refreshing' in text.lower(): refreshing = True
             text = screen.text()
-            if sent and refreshing and 'Refreshing' not in text and time.monotonic() - last_output > 1:
+            if sent and refreshing and 'refreshing' not in text.lower() and time.monotonic() - last_output > 1:
                 return parse_screen(text, time.time())
         raise TimeoutError(f'Usage refresh did not complete (sent={sent}, refreshing={refreshing}, trusted={trusted})')
     finally:
@@ -191,21 +259,29 @@ def fetch(workdir, executable, timeout=50):
         os.close(fd)
 
 
-def subscription_plan(executable):
-    """Read only the plan allowlist from Claude's supported account-status command."""
+def account_status(executable):
+    """Read only sign-in state and the plan allowlist from Claude's supported account-status command."""
     try:
         status = subprocess.run([executable, 'auth', 'status', '--json'],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=5, check=True)
+                                timeout=5, check=False)
         account = json.loads(status.stdout)
-        if not isinstance(account, dict) or account.get('loggedIn') is not True:
-            return None
-        plan = account.get('subscriptionType')
-        if isinstance(plan, str) and plan in ('pro', 'max', 'team', 'enterprise'):
-            return plan
+        if isinstance(account, dict):
+            if account.get('loggedIn') is False: return False, None
+            if status.returncode == 0 and account.get('loggedIn') is True:
+                plan = account.get('subscriptionType')
+                return True, plan if plan in ('pro', 'max', 'team', 'enterprise') else None
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
-    return None
+    return None, None
+
+
+def refresh_error(error, executable):
+    if not executable: return 'Claude Code missing'
+    if account_status(executable)[0] is False: return 'Sign in to Claude Code'
+    if isinstance(error, TimeoutError): return 'Refresh timed out'
+    if isinstance(error, UsageFormatError): return 'Format changed'
+    return 'Refresh failed'
 
 
 def main():
@@ -223,11 +299,11 @@ def main():
             executable = next((p for p in [str(Path.home()/'.local/bin/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'] if os.access(p, os.X_OK)), None)
             if not executable: raise FileNotFoundError('Claude Code missing')
             result = fetch(workdir, executable)
-            plan = subscription_plan(executable)
+            _, plan = account_status(executable)
             if plan is not None: result['plan'] = plan
-        except Exception:
+        except Exception as error:
             result = {k: previous[k] for k in ('fiveHour', 'sevenDay', 'updatedAt', 'plan') if k in previous}
-            result.update(error='Claude usage could not refresh. Open Claude Code, check sign-in, then try Refresh.', nextAttempt=time.time() + 900)
+            result.update(error=refresh_error(error, executable), nextAttempt=time.time() + 900)
         destination.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=destination.parent, prefix='.claude-usage-')
         try:
